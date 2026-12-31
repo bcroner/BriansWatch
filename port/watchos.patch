@@ -1,0 +1,307 @@
+diff --git a/kernel/kernel.c b/kernel/kernel.c
+index 648add7..9c56b88 100644
+--- a/kernel/kernel.c
++++ b/kernel/kernel.c
+@@ -3,7 +3,7 @@
+ #include "uart.h"
+ #include "virtio_kbd.h"
+ #include "net.h"
+-#include "../deps/BriansSoftwareNet/include/bs_net.h"
++#include "bw_port.h"
+ 
+ #define UART0_DR     ((volatile uint32_t *)0x09000000ULL)
+ #define UART0_FR     ((volatile uint32_t *)0x09000018ULL)
+@@ -43,18 +43,16 @@ void kmain(void) {
+     virtio_kbd_init();
+     net_init();
+ 
++    bw_port_init();
+     watch_shell_init();
+     watch_shell_render_frame(0);
+ 
+     uint32_t tick = 0;
+-    uint32_t idle_spins = 0;
+     char udp_buf[128];
+ 
+     while (1) {
+-        uint32_t sender_ip = 0;
+-        int ulen = bs_net_udp_recv(5555, udp_buf, sizeof(udp_buf) - 1, &sender_ip);
+-        if (ulen > 0) {
+-            udp_buf[ulen] = '\0';
++        if (bw_port_listen(udp_buf, sizeof(udp_buf)) > 0) {
++            bw_port_touched();
+             uart_puts("[Companion UDP :5555] Received: ");
+             uart_puts(udp_buf);
+             uart_puts("\n");
+@@ -70,14 +68,12 @@ void kmain(void) {
+                 uart_puts("\n[WatchOS] Shutting down...\n");
+                 break;
+             }
++            bw_port_touched();
+             watch_shell_handle_key((char)ch);
+             watch_shell_render_frame(tick);
+-            idle_spins = 0;
+         }
+ 
+-        idle_spins++;
+-        if (idle_spins >= 2500000) {
+-            idle_spins = 0;
++        if (bw_port_poll()) {
+             tick++;
+             watch_shell_tick(tick);
+             watch_shell_render_frame(tick);
+diff --git a/kernel/ramfb.c b/kernel/ramfb.c
+index 839721f..eb17201 100644
+--- a/kernel/ramfb.c
++++ b/kernel/ramfb.c
+@@ -127,18 +127,20 @@ static const uint8_t glyphs[][5] = {
+     {0x7F,0x08,0x14,0x22,0x41}, {0x7F,0x40,0x40,0x40,0x40},
+     {0x1F,0x20,0x40,0x20,0x1F}, {0x07,0x08,0x70,0x08,0x07},
+     {0x08,0x08,0x08,0x08,0x08}, {0x00,0x60,0x60,0x00,0x00},
+-    {0x63,0x14,0x08,0x14,0x63}, {0x00,0x00,0x00,0x00,0x00},
++    {0x63,0x14,0x08,0x14,0x63}, {0x20,0x40,0x41,0x3F,0x01},
++    {0x3E,0x41,0x51,0x21,0x5E}, {0x61,0x51,0x49,0x45,0x43},
++    {0x20,0x10,0x08,0x04,0x02}, {0x00,0x00,0x00,0x00,0x00},
+ };
+ 
+ static int glyph_index(char c) {
+     if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+     if (c >= '0' && c <= '9') return c - '0';
+     if (c == ':') return 10;
+-    const char *map = "ABCDEFGHIUOSTWRNPM%KLVY-.X";
++    const char *map = "ABCDEFGHIUOSTWRNPM%KLVY-.XJQZ/";
+     for (int i = 0; map[i]; i++) {
+         if (c == map[i]) return 11 + i;
+     }
+-    return 37;
++    return 41;
+ }
+ 
+ void fb_draw_char(int x, int y, char c, uint32_t fg, int scale) {
+diff --git a/ui/watch_shell.c b/ui/watch_shell.c
+index 965737f..9b9e2f5 100644
+--- a/ui/watch_shell.c
++++ b/ui/watch_shell.c
+@@ -2,6 +2,7 @@
+ #include "../kernel/ramfb.h"
+ #include "../kernel/uart.h"
+ #include "../kernel/net.h"
++#include "bw_port.h"
+ 
+ typedef enum {
+     SCREEN_WATCH_FACE    = 0,
+@@ -21,9 +22,6 @@ static int face_theme = 0;
+ static char dns_result_str[32] = "PRESS ENTER TO TEST";
+ static char http_status_str[32] = "READY";
+ 
+-/* Heart Rate ECG state */
+-static uint32_t bpm_current = 72;
+-static uint32_t ecg_phase = 0;
+ 
+ /* Stopwatch state (in tenths of a second) */
+ static int sw_running = 0;
+@@ -41,7 +39,7 @@ static const char *notif_titles[3] = {
+ static const char *notif_bodies[3] = {
+     "CONNECTED VIA BLE-IPC",
+     "LUNCH AT 12:30 PM?",
+-    "MOVE RING 80% COMPLETE"
++    "SEE THE ACTIVITY SCREEN"
+ };
+ 
+ static const char *app_names[6] = {
+@@ -62,6 +60,22 @@ static const uint32_t app_colors[6] = {
+     0x008E8E93
+ };
+ 
++/* Appends text or a number to a string; keeps it terminated. */
++static char *put_s(char *p, const char *s) {
++    while (*s) *p++ = *s++;
++    *p = '\0';
++    return p;
++}
++
++static char *put_u(char *p, uint32_t v) {
++    char d[10];
++    int n = 0;
++    do { d[n++] = (char)('0' + v % 10); v /= 10; } while (v);
++    while (n) *p++ = d[--n];
++    *p = '\0';
++    return p;
++}
++
+ static void format_uint2(uint32_t v, char out[3]) {
+     out[0] = (char)('0' + ((v / 10) % 10));
+     out[1] = (char)('0' + (v % 10));
+@@ -120,12 +134,9 @@ void watch_shell_init(void) {
+ }
+ 
+ void watch_shell_tick(uint32_t tick) {
+-    ecg_phase = (ecg_phase + 2) % 64;
+-    if ((tick % 5) == 0) {
+-        bpm_current = 68 + (tick % 9);
+-    }
++    (void)tick;
+     if (sw_running) {
+-        sw_tenths += 2;
++        sw_tenths += 2;   /* called every 0.2 s */
+     }
+ }
+ 
+@@ -169,9 +180,6 @@ void watch_shell_handle_key(char key) {
+         } else if (current_screen == SCREEN_STOPWATCH) {
+             sw_running = !sw_running;
+             uart_puts(sw_running ? "[Stopwatch] Started\n" : "[Stopwatch] Paused\n");
+-        } else if (current_screen == SCREEN_HEART_RATE) {
+-            bpm_current = 76;
+-            ecg_phase = 14;
+         } else if (current_screen == SCREEN_NOTIFICATIONS) {
+             if (notif_count > 0) {
+                 notif_count--;
+@@ -195,20 +203,30 @@ static void render_bezel_and_crown(void) {
+ }
+ 
+ static void render_watch_face(void) {
++    const bw_snapshot_t *s = bw_port_snapshot();
+     uint32_t accent = (face_theme == 0) ? 0x005AC8FA :
+                       (face_theme == 1) ? 0x0034C759 : 0x00FF9500;
++    char clock[6], date[11], b[32], *p;
+ 
+-    fb_draw_string(28, 28, "BRIANSWATCHOS", accent, 2);
+-    fb_draw_string(305, 28, "98%", 0x0034C759, 2);
++    fb_draw_string(28, 28, bw_port_simulated() ? "SIMULATED" : "BRIANSWATCHOS", accent, 2);
++    put_s(put_u(b, s->battery), s->charging ? "%+" : "%");
++    fb_draw_string(305, 28, b, s->saver ? 0x00FF9500 : 0x0034C759, 2);
+ 
+-    fb_draw_string(82, 130, "10:40", 0x00FFFFFF, 8);
+-    fb_draw_string(96, 205, "WED DEC 30", accent, 2);
++    bw_format_time(&s->now, clock);
++    bw_format_date(&s->now, date);
++    fb_draw_string(82, 130, clock, 0x00FFFFFF, 8);
++    fb_draw_string(138, 205, date, accent, 2);
++    if (s->power_mode != BW_PM_ACTIVE) return;   /* dimmed: time and date only */
+ 
+     fb_fill_rect(28, 250, 340, 72, 0x00161F2C);
+-    fb_draw_string(44, 274, "HR: 72 BPM", 0x00FF3B30, 3);
++    p = put_s(b, "HR: ");
++    if (s->bpm) put_s(put_u(p, s->bpm), " BPM");
++    else put_s(p, "--");
++    fb_draw_string(44, 274, b, 0x00FF3B30, 3);
+ 
+     fb_fill_rect(28, 336, 340, 72, 0x00161F2C);
+-    fb_draw_string(44, 360, "NOTIFS: 3", 0x005AC8FA, 3);
++    put_u(put_s(b, "STEPS: "), s->steps);
++    fb_draw_string(44, 360, b, 0x005AC8FA, 3);
+ 
+     fb_draw_string(36, 434, "SPACE:APPS  W-S:THEME", 0x008E8E93, 2);
+ }
+@@ -227,20 +245,21 @@ static void render_app_grid(void) {
+     fb_draw_string(30, 436, "W-S:CROWN  ENTER:OPEN", 0x008E8E93, 2);
+ }
+ 
+-static void render_activity_rings(void) {
+-    fb_draw_string(28, 28, "ACTIVITY RINGS", 0x0034C759, 2);
+-    fb_draw_string(32, 90, "MOVE: 480-600 KCAL", 0x00FF3B30, 2);
+-    fb_fill_rect(32, 118, 332, 34, 0x002C1618);
+-    fb_fill_rect(32, 118, 265, 34, 0x00FF3B30);
+-
+-    fb_draw_string(32, 185, "EXERCISE: 26-30 MIN", 0x0034C759, 2);
+-    fb_fill_rect(32, 213, 332, 34, 0x00162C1D);
+-    fb_fill_rect(32, 213, 288, 34, 0x0034C759);
+-
+-    fb_draw_string(32, 280, "STAND: 11-12 HRS", 0x005AC8FA, 2);
+-    fb_fill_rect(32, 308, 332, 34, 0x0016252C);
+-    fb_fill_rect(32, 308, 304, 34, 0x005AC8FA);
++static void render_goal(int y, const char *name, uint32_t v, uint32_t goal, const char *unit,
++                        uint32_t color, uint32_t back) {
++    char b[40];
++    put_s(put_u(put_s(put_u(put_s(b, name), v), "/"), goal), unit);
++    fb_draw_string(32, y, b, color, 2);
++    fb_fill_rect(32, y + 28, 332, 34, back);
++    if (goal) fb_fill_rect(32, y + 28, (int)(332 * (v < goal ? v : goal) / goal), 34, color);
++}
+ 
++static void render_activity_rings(void) {
++    const bw_snapshot_t *s = bw_port_snapshot();
++    fb_draw_string(28, 28, "ACTIVITY", 0x0034C759, 2);
++    render_goal(90, "MOVE: ", s->move_kcal, s->goal_kcal, " KCAL", 0x00FF3B30, 0x002C1618);
++    render_goal(185, "EXERCISE: ", s->exercise_min, s->goal_exercise_min, " MIN", 0x0034C759, 0x00162C1D);
++    render_goal(280, "STAND: ", s->stand_hours, s->goal_stand_hours, " HRS", 0x005AC8FA, 0x0016252C);
+     fb_draw_string(36, 436, "SPACE:NETWORK SCREEN", 0x008E8E93, 2);
+ }
+ 
+@@ -268,37 +287,30 @@ static void render_network_screen(void) {
+     fb_draw_string(28, 436, "ENTER:NSLOOKUP+HTTP", 0x008E8E93, 2);
+ }
+ 
+-static void render_heart_rate_ecg(void) {
+-    /* 64-sample P-QRS-T cardiac waveform offset table */
+-    static const int8_t ecg_wave[64] = {
+-         0,  0,  0,  0, -4, -8, -4,  0,  0,  0,  8, -42, 24, -6,  0,  0,
+-        -6, -12, -14, -8, 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+-         0,  0,  0,  0, -4, -8, -4,  0,  0,  0,  8, -42, 24, -6,  0,  0,
+-        -6, -12, -14, -8, 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
+-    };
+-
+-    fb_draw_string(28, 28, "HEART RATE ECG", 0x00FF3B30, 2);
++static void render_heart_rate(void) {
++    static const char *const why[] = {"MEASURING", "STEADY READING", "NOT ON WRIST", "NO CLEAR PULSE", "HOLD STILL"};
++    const bw_snapshot_t *s = bw_port_snapshot();
++    char b[8];
+ 
+-    /* Live ECG Graph Container */
++    fb_draw_string(28, 28, "HEART RATE", 0x00FF3B30, 2);
+     fb_fill_rect(26, 72, 344, 170, 0x00180D10);
+-    for (int gx = 40; gx < 360; gx += 32) {
+-        fb_fill_rect(gx, 76, 1, 162, 0x0033181E);
++    for (int gx = 40; gx < 360; gx += 32) fb_fill_rect(gx, 76, 1, 162, 0x0033181E);
++
++    /* The last 3.3 s of the optical signal, scaled to fit. */
++    int32_t peak = 1;
++    for (int i = 0; i < 165; i++) {
++        int32_t v = bw_port_pulse(i);
++        if (v < 0) v = -v;
++        if (v > peak) peak = v;
+     }
+-
+-    int base_y = 166;
+-    for (int x = 0; x < 330; x += 3) {
+-        uint32_t sample_idx = ((uint32_t)(x / 3) + ecg_phase) % 64;
+-        int y = base_y + ecg_wave[sample_idx];
+-        fb_fill_rect(32 + x, y, 4, 4, 0x00FF3B30);
+-    }
+-
+-    char bpm_str[4];
+-    format_uint2(bpm_current, bpm_str);
+-    fb_draw_string(36, 276, bpm_str, 0x00FFFFFF, 7);
+-    fb_draw_string(140, 298, "BPM LIVE", 0x00FF3B30, 3);
+-
+-    fb_draw_string(32, 378, "SINUS RHYTHM NORMAL", 0x0034C759, 2);
+-    fb_draw_string(32, 436, "ENTER:PULSE  SPACE:BACK", 0x008E8E93, 2);
++    for (int i = 0; i < 165; i++)
++        fb_fill_rect(32 + 2 * (164 - i), 155 - (int)(bw_port_pulse(i) * 70 / peak), 4, 4, 0x00FF3B30);
++
++    if (s->bpm) put_u(b, s->bpm); else put_s(b, "--");
++    fb_draw_string(36, 276, b, 0x00FFFFFF, 7);
++    fb_draw_string(176, 298, "BPM", 0x00FF3B30, 3);
++    fb_draw_string(32, 378, why[s->hr_status], 0x0034C759, 2);
++    fb_draw_string(32, 436, "SPACE:BACK", 0x008E8E93, 2);
+ }
+ 
+ static void render_stopwatch(void) {
+@@ -365,12 +377,15 @@ static void render_notifications(void) {
+ 
+ void watch_shell_render_frame(uint32_t tick) {
+     (void)tick;
++    uint8_t mode = bw_port_snapshot()->power_mode;
++    if (mode != BW_PM_ACTIVE && mode != BW_PM_AMBIENT) { fb_clear(0); return; }   /* screen off */
++    if (mode == BW_PM_AMBIENT) { fb_clear(0); render_watch_face(); return; }
+     render_bezel_and_crown();
+     if (current_screen == SCREEN_WATCH_FACE) render_watch_face();
+     else if (current_screen == SCREEN_APP_GRID) render_app_grid();
+     else if (current_screen == SCREEN_ACTIVITY) render_activity_rings();
+     else if (current_screen == SCREEN_NETWORK) render_network_screen();
+-    else if (current_screen == SCREEN_HEART_RATE) render_heart_rate_ecg();
++    else if (current_screen == SCREEN_HEART_RATE) render_heart_rate();
+     else if (current_screen == SCREEN_STOPWATCH) render_stopwatch();
+     else render_notifications();
+ }

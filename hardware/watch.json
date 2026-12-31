@@ -1,0 +1,25 @@
+{
+  "_about": "Single source for BriansWatch hardware numbers. tools/board.py turns this into include/bw_board.h and hardware/params.scad. Every value marked 'estimate' must be replaced by a measurement from the first prototype.",
+  "display": {"width_px": 396, "height_px": 484, "ppi": 326, "note": "size in pixels is fixed by BriansSoftwareWatchOS kernel/ramfb.h"},
+  "battery": {"capacity_mah": 330, "nominal_mv": 3850, "size_mm": [31.0, 22.0, 3.6], "usable_fraction": 0.85, "max_wh_per_l": 650, "basis": "estimate"},
+  "loads_uw": {
+    "_basis": "estimate: average draw from the battery in each state, microwatts",
+    "always":  {"sensor_mcu": 1200, "imu": 60, "rtc_pmic_leakage": 400, "ram_self_refresh": 1500},
+    "worn":    {"optical_sensor": 2500, "bluetooth_le": 1000},
+    "ambient": {"display_dim": 9000, "app_cpu_wakeups": 2500},
+    "active":  {"display_full": 140000, "app_cpu": 170000, "touch": 5000}
+  },
+  "day_hours": {"active": 1.5, "ambient": 14.5, "sleep_worn": 7.0, "charging": 1.0},
+  "min_runtime_hours": 24,
+  "governor": {"saver_percent": 15, "shutdown_percent": 2, "hot_case_decic": 410, "charge_min_decic": 0, "charge_max_decic": 450},
+  "case_mm": {
+    "wall": 1.8, "display_border": 1.6, "corner_radius": 9.0, "fit_gap": 0.15,
+    "crown_hole_d": 2.6, "side_button": [9.0, 2.4], "sensor_window_d": 15.0,
+    "strap_width": 22.0, "spring_bar_d": 1.0, "lug_reach": 5.0
+  },
+  "stack_mm": {
+    "cover_glass": 1.2, "display_and_touch": 1.1, "adhesive": 0.2, "frame": 0.4,
+    "battery": 3.6, "battery_swell_gap": 0.4, "main_board_with_shields": 2.0,
+    "sensor_board": 1.0, "back_cover": 1.4
+  }
+}

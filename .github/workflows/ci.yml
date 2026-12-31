@@ -1,0 +1,26 @@
+name: BriansWatch CI
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu qemu-system-arm openscad
+      - name: Device layer
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          ctest --test-dir build --output-on-failure
+      - name: Watch image, booted in an emulator
+        run: |
+          ./tools/build_watch.sh
+          python3 tests/test_emulator.py shots
+      - name: Case
+        run: |
+          openscad -D 'part="body"' -o body.stl hardware/case.scad
+          openscad -D 'part="back"' -o back.stl hardware/case.scad
