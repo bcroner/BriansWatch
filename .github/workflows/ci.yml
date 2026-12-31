@@ -18,7 +18,7 @@ jobs:
           ctest --test-dir build --output-on-failure
       - name: Watch image, booted in an emulator
         run: |
-          ./tools/build_watch.sh
+          EXTRA_CFLAGS=-Werror ./tools/build_watch.sh
           python3 tests/test_emulator.py shots
       - name: Case
         run: |

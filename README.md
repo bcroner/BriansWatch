@@ -2,16 +2,16 @@
 
 An open smartwatch: the board, the case, and the code that turns raw sensor signals into the time, heart rate, steps, activity and battery level. It runs [BriansSoftwareWatchOS](https://github.com/bcroner/BriansSoftwareWatchOS), which draws the screens. Free and open source, GNU AGPL v3.0 or later.
 
-![Watch face, heart rate, activity, a message from the phone, and the dimmed screen](docs/screens.png)
+![Watch face, heart rate, empty activity rings, the dimmed screen, a message from the phone, and activity after a walk](docs/screens.png)
 
-> **Status: version 0.1. No watch has been built.** The code runs and is tested in an emulator with made-up sensor signals. It has never seen a real wrist. The hardware numbers are estimates. This is not a medical device.
+> **Status: version 0.2, on BriansSoftwareWatchOS 1.2.0. No watch has been built.** The code runs and is tested in an emulator with made-up sensor signals. It has never seen a real wrist. The hardware numbers are estimates. This is not a medical device.
 
 ## What is here
 
 | Folder | What it does |
 |---|---|
 | `src/`, `include/` | The device layer, in plain C with no floating point, no libraries and no memory allocation |
-| `port/` | Connects it to BriansSoftwareWatchOS, as a patch |
+| `port/` | Connects it to BriansSoftwareWatchOS, with a patch to one file |
 | `hardware/` | `watch.json`, the one place for every hardware number, and a printable case |
 | `tools/` | Battery and size calculator, and the watch image builder |
 | `docs/SPEC.md` | The hardware design, and the decisions still open |
@@ -30,19 +30,17 @@ Needs QEMU and an ARM64 compiler. On a Mac: `brew install qemu aarch64-elf-gcc`.
 
 ```bash
 ./tools/build_watch.sh
-qemu-system-aarch64 -M virt -cpu cortex-a53 -m 128M \
-  -global virtio-mmio.force-legacy=false -device ramfb \
-  -netdev user,id=n,hostfwd=udp:127.0.0.1:5555-:5555 -device virtio-net-device,netdev=n \
-  -serial stdio -kernel build/brianswatch.elf
+build/watchos/scripts/run_qemu.sh
 ```
 
-Type in the terminal: `space` is the side button, `w` and `s` turn the crown, `enter` presses it, `q` quits. Send the watch a message from another terminal:
+Click the window so that it gets your keys: `space` is the side button, `w` and `s` turn the crown, `enter` presses it, `q` quits. The [WatchOS README](https://github.com/bcroner/BriansSoftwareWatchOS) covers every app. From another terminal, set the clock and send a message:
 
 ```bash
-printf 'DINNER AT 7' | nc -u -w1 127.0.0.1 5555
+python3 build/watchos/tools/companion_send.py time
+python3 build/watchos/tools/companion_send.py notify "MESSAGES" "Dinner at 7?"
 ```
 
-The emulated wearer sits for three minutes, then walks for three. `python3 tests/test_emulator.py shots` does all of this by itself and saves screenshots.
+The simulated wearer sits for 40 seconds, then walks for five minutes. Every ten seconds the terminal prints what the watch reads next to the true heart rate. `python3 tests/test_emulator.py shots` tries all of this by itself in about four minutes and saves screenshots.
 
 ## Battery and case
 

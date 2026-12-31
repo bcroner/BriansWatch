@@ -1,4 +1,4 @@
-# BriansWatch specification, version 0.1
+# BriansWatch specification, version 0.2
 
 All numbers come from `hardware/watch.json`. Run `python3 tools/board.py` for the current figures. Power figures are estimates until a prototype is measured.
 
@@ -44,28 +44,32 @@ The screen stays off while the case is at 41 °C or above. Charging is allowed o
 
 ## How the readings work
 
-- **Heart rate.** Takes the last 8 seconds of the optical signal, removes slow drift, subtracts whatever follows the motion sensor, and finds the delay at which the signal best matches itself. It is shown only after three readings in a row agree. When the heart and the arm move at the same rate the two can't be told apart, so nothing new is shown. A reading disappears after 15 seconds without a fresh one.
+- **Heart rate.** Takes the last 8 seconds of the optical signal, removes slow drift, subtracts whatever follows the motion sensor, and finds the delay at which the signal best matches itself. It is shown only after three readings in a row agree. When the heart and the arm move at the same rate the two can't be told apart, so nothing new is shown. A reading disappears after 15 seconds without a fresh one, so while the heart rate is changing the number can trail by up to about 20 seconds.
 - **Steps.** Counts regular pushes, and only after eight in a row.
 - **Move.** Walking costs 0.5 kcal per kg per km, running twice that (American College of Sports Medicine equations), with stride taken as 0.414 × height. Other exercise is not counted yet.
-- **Exercise.** Minutes with 100 or more steps.
+- **Exercise.** Minutes with 100 or more steps. Finishing a workout adds its other minutes, without counting any twice.
 - **Stand.** Hours that include a minute with 40 or more steps.
 
 ## What the WatchOS patch changes
 
-`port/watchos.patch` applies to BriansSoftwareWatchOS commit `83b51a3`.
+BriansSoftwareWatchOS 1.2.0 has no sensor or battery driver, and shows only the health data that a phone sends. `port/watchos.patch` changes one file, `ui/watch_shell.c`, at commit `acd63c2`:
 
-1. **It builds.** At that commit the kernel calls `bs_net_udp_recv`, but the build script leaves out the file that contains it, so linking fails.
-2. **Phone messages arrive.** `bs_net_init` was never called, so the message link had no network card to listen on.
-3. **Readings replace placeholders.** The time was fixed at 10:40, the battery at 98% and the activity bars were painted on. The heart rate was a repeating pattern.
-4. **"SINUS RHYTHM NORMAL" is gone.** That is a medical finding, and it was always shown. An optical sensor can't make it, and a real wearer could be harmed by trusting it.
-5. The screen dims, and the letters J, Q, Z and / are drawn.
+1. Heart rate, activity and steps come from the watch. Readings sent by the phone (`@HR`, `@ACT`) no longer replace them.
+2. The heart rate screen draws the real optical signal, and says why when there is no reading.
+3. The face shows the battery. The word SIMULATED appears while the sensors are made up.
+4. The screen dims after 15 seconds without use. Keys, messages, the timer and being found by the headset light it.
+5. The watch turns itself off when the battery is empty.
+
+The clock, time zone, messages, workouts, TV Remote and Vision are WatchOS's own. The Vision headset link gets the watch's readings too, because WatchOS passes on whatever it shows.
+
+To move to a newer WatchOS, change `OS_REV` in `tools/build_watch.sh`. If the patch no longer applies, the build stops and says so.
 
 ## Open decisions
 
-1. **Message security.** WatchOS accepts text from anyone on the network at UDP port 5555. Pair the phone and encrypt before real use. Until then the watch sends no health data anywhere.
+1. **Message security.** WatchOS accepts phone messages from anyone on the network at UDP port 5555, unencrypted. Once a Vision headset is paired, WatchOS also sends it the heart rate and activity. Check that link's security, and encrypt both, before real use.
 2. **Processor and sensor part numbers.** These set the real battery life.
 3. **Water.** The case has no seals. The crown and button need gaskets before it goes near water.
-4. **Wearer profile.** Weight and height are an example (70 kg, 175 cm) in `port/bw_port.c`. WatchOS needs a settings screen for them, for the time zone and for sleep hours.
+4. **Wearer profile.** Weight and height are an example (70 kg, 175 cm) in `port/bw_port.c`. WatchOS needs settings for them and for sleep hours.
 5. **Skin contact.** Choose case and back materials that are safe for long wear, and avoid nickel.
 
 ## Before anyone wears one

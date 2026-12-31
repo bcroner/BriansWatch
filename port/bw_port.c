@@ -1,82 +1,81 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Runs the device layer inside BriansSoftwareWatchOS on the QEMU "virt" machine:
- * real time from the CPU timer and the PL031 clock, made-up sensors.
- * For the real board, replace read_rtc() and the bw_synth_* calls with drivers.
+ * Runs the device layer inside BriansSoftwareWatchOS. The emulator has no sensors, so
+ * they are made up here. For the real board, replace the bw_synth_* calls with drivers
+ * that empty the sensors' own sample buffers, and BATTERY_PERCENT with the fuel gauge.
  */
 #include "bw_port.h"
 #include "uart.h"
-#include "virtio_net.h"
-#include "bs_net.h"
 
-#ifndef BW_TZ_MINUTES
-#define BW_TZ_MINUTES (-480)
-#endif
+#define SAMPLE_MS        (1000 / BW_HZ)
+#define BATTERY_PERCENT  91
 
 static bw_device_t   dev;
 static bw_snapshot_t snap;
 static bw_synth_t    synth;
-static uint64_t      freq, next_sample;
+static uint64_t      next_ms;
 static uint32_t      samples;
+static int           in_workout, walked_before, workout_extra;
 
-/* The compiler may call these even in bare-metal code. */
-void *memcpy(void *d, const void *s, unsigned long n) {
-    volatile uint8_t *a = d; const uint8_t *b = s;
-    while (n--) *a++ = *b++;
-    return d;
-}
-void *memset(void *d, int v, unsigned long n) {
-    volatile uint8_t *a = d;
-    while (n--) *a++ = (uint8_t)v;
-    return d;
-}
-
-static uint64_t ticks(void) {
-    uint64_t v;
-    __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(v));
-    return v;
-}
-
-static uint32_t read_rtc(void) { return *(volatile uint32_t *)0x09010000UL; }
-
-/* A short day that repeats: three minutes sitting, then three walking. */
+/* A short day that repeats: 40 seconds sitting, then five minutes walking. */
 static void script(uint32_t second) {
-    uint32_t t = second % 360;
-    synth.cadence = t < 180 ? 0 : 112;
+    uint32_t t = second % 340;
+    synth.cadence = t < 40 ? 0 : 112;
     synth.motion_leak = 400;
-    synth.bpm = (uint16_t)(t < 180 ? 68 : t < 243 ? 68 + (t - 180) : 131);
+    synth.bpm = (uint16_t)(t < 40 ? 68 : t < 103 ? 68 + (t - 40) : 131);
 }
 
-void bw_port_init(void) {
+static void print(const char *name, uint32_t v) {
+    char d[11];
+    int n = 10;
+    d[10] = '\0';
+    do { d[--n] = (char)('0' + v % 10); v /= 10; } while (v);
+    uart_puts(name);
+    uart_puts(d + n);
+}
+
+/* Every ten seconds, to the terminal that started the emulator. Only for made-up
+ * readings: a real wearer's health data must not be printed. */
+static void report(void) {
+    print("[Simulated] hr=", snap.bpm);
+    print(" true=", synth.bpm);
+    print(" steps=", snap.steps);
+    print(" kcal=", snap.move_kcal);
+    print(" exercise=", (uint32_t)bw_port_exercise_min());
+    print(" battery=", snap.battery);
+    print(" mode=", snap.power_mode);
+    uart_puts("\n");
+}
+
+void bw_port_init(uint64_t ms, uint32_t utc, int tz_minutes) {
     static const bw_profile_t person = {70, 175, 600, 30, 12};   /* example wearer */
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
-    bw_init(&dev, &person, read_rtc(), BW_TZ_MINUTES, 91);
+    bw_init(&dev, &person, utc, tz_minutes, BATTERY_PERCENT);
     bw_synth_init(&synth, 1);
     script(0);
-    next_sample = ticks();
+    next_ms = ms;
     bw_snapshot(&dev, &snap);
-
-    static const bs_net_nic_ops_t nic = {virtio_net_send, virtio_net_recv, virtio_net_get_mac, uart_puts};
-    bs_net_init(&nic);
-    uart_puts("[BriansWatch] device layer running, SIMULATED sensors\n");
 }
 
-int bw_port_poll(void) {
-    int redraw = 0;
-    uint64_t now = ticks();
-    if (now - next_sample > freq * 2 && now > next_sample) next_sample = now;   /* was paused */
-    while (now >= next_sample) {
-        next_sample += freq / BW_HZ;
+int bw_port_poll(uint64_t ms, uint32_t utc, int tz_minutes) {
+    int second = 0;
+    if (ms > next_ms + 2000) next_ms = ms;      /* the watch was busy: skip what was missed */
+    while (ms >= next_ms) {
+        next_ms += SAMPLE_MS;
         bw_synth_next(&synth);
         bw_sample(&dev, synth.ax, synth.ay, synth.az, synth.ppg);
-        if (++samples % BW_HZ == 0) {
-            script(samples / BW_HZ);
-            bw_second(&dev, read_rtc());
-        }
-        if (samples % (BW_HZ / 5) == 0) redraw = 1;
+        if (++samples % BW_HZ) continue;
+        script(samples / BW_HZ);
+        int32_t day = dev.local_day;
+        dev.tz_minutes = tz_minutes;
+        bw_second(&dev, utc);
+        if (dev.local_day != day) workout_extra = walked_before = 0;
+        second = 1;
     }
-    if (redraw) bw_snapshot(&dev, &snap);
-    return redraw;
+    if (second) {
+        bw_snapshot(&dev, &snap);
+        if (bw_port_simulated() && samples / BW_HZ % 10 == 0) report();
+    }
+    return second;
 }
 
 void bw_port_touched(void) { bw_wake(&dev); bw_snapshot(&dev, &snap); }
@@ -87,10 +86,14 @@ int32_t bw_port_pulse(int ago) {
     return dev.hr.ppg[(dev.hr.head + 2 * BW_HR_WINDOW - 1 - (uint32_t)ago % BW_HR_WINDOW) % BW_HR_WINDOW];
 }
 
-int bw_port_listen(char *buf, int max) {
-    uint32_t from;
-    int n = bs_net_udp_recv(5555, buf, max - 1, &from);
-    if (n <= 0) return 0;
-    buf[n] = '\0';
-    return n;
+void bw_port_workout(int in_progress) {
+    if (in_progress && !in_workout) walked_before = snap.exercise_min;
+    in_workout = in_progress;
 }
+
+void bw_port_finish_workout(int minutes) {
+    int walked = snap.exercise_min - walked_before;
+    if (minutes > walked) workout_extra += minutes - walked;
+}
+
+int bw_port_exercise_min(void) { return snap.exercise_min + workout_extra; }
